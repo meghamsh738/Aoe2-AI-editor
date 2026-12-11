@@ -2,12 +2,12 @@
 
 ## All civilizations · Workshop 0.3.0
 
-**Review build on `codex/all-civilizations`, based on `c003cd5`.** The editor offers one editable land strategy for each of the 56 standard skirmish civilizations on five maps. The local release is in the sibling `all-civilizations/` folder. Open `AI-Workshop.html` directly, or select a complete map pack from `Bots/`. Rebuild with the [local packaging commands](../README.md).
+**Review build `33fa4f7` on `codex/all-civilizations`, based on `c003cd5`.** The editor offers one editable land strategy for each of the 56 standard skirmish civilizations on five maps. The local release is in the sibling `all-civilizations/` folder. Open `AI-Workshop.html` directly, or select a complete map pack from `Bots/`. Rebuild with the [local packaging commands](../README.md).
 
 - All 93 automated tests passed. They cover the 280 editable projects, unit and technology availability, ordered prerequisites, phase milestones, recovery decisions and creator limits. Archived scripts matched fresh compiler output for all 280 builds.
 - The TypeScript check and Pages production build passed. Five background Chromium workflows covered the two editor versions, maps and mobile layouts, large UTF-8 saves and the standalone HTML with networking disabled. One imported test record persisted after reload while its blank companion was rejected. The temporary example was cleared.
 - All five ZIPs passed integrity checks down to the script and project hashes, companion files and source-map line ranges. The 1,008 Mac and Windows match slots await in-game evidence. The six dated files installed on the Mac matched their original packet. No new native matches have been recorded.
-- Evidence is in `../all-civilizations/evidence/`, including the test log, screenshots and `map-pack-integrity.json`. [Pinned catalog and exceptions](civilization-catalog-source.md). The build reports two upstream Zod annotation messages and a Vite bundle-size warning. The offline editor includes the bundled catalog.
+- [Desktop, mobile and export screenshots](../design-review/builds/all-civilizations-33fa4f7/) accompany this commit. Full local evidence is in `../all-civilizations/evidence/`, including the test log and `map-pack-integrity.json`. [Pinned catalog and exceptions](civilization-catalog-source.md). The build reports two upstream Zod annotation messages and a Vite bundle-size warning. The offline editor includes the bundled catalog.
 
 **Next native check.** With the external game drive connected, open Single Player → Skirmish and look for the installed **Workshop Test Britons 2026-10-30**. That dated diagnostic verifies discovery only. Use a matching 0.3.0 export to test the expanded roster. [First-game guide](FIRST_GAME_TEST.md)
 
