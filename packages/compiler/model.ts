@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { assertProjectJsonSize, LEGACY_PROJECT_MAX_BYTES } from './projectJson';
 const integer = (min: number, max: number) => z.number().int().min(min).max(max);
 const allocation = z.object({ food: integer(0, 100), wood: integer(0, 100), gold: integer(0, 100), stone: integer(0, 100) }).strict();
 const economy = z.object({ villagers: integer(4, 150), resources: allocation }).strict();
@@ -23,7 +24,7 @@ export const defaultProject: Project = {
   army: { archers: 24, attackAt: 12, attackInterval: 120 },
 };
 export function parseProject(text: string): Project {
-  if (text.length > 100_000) throw new Error('Project is too large. Open an AI Workshop JSON project under 100 KB.');
+  assertProjectJsonSize(text, LEGACY_PROJECT_MAX_BYTES, 'AI Workshop version 1 project');
   let value: unknown;
   try { value = JSON.parse(text); } catch { throw new Error('This is not valid JSON. Open a saved AI Workshop project.'); }
   const result = projectSchema.safeParse(value);

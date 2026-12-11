@@ -20,6 +20,11 @@ import {
   parseProject,
   type Project,
 } from "../packages/compiler";
+import {
+  ADAPTIVE_PROJECT_MAX_BYTES,
+  LEGACY_PROJECT_MAX_BYTES,
+  serializeProjectJson,
+} from "../packages/compiler/projectJson";
 import { Editor, type Section } from "./Editor";
 import { Export } from "./Export";
 import { Testing } from "./Testing";
@@ -100,7 +105,8 @@ function LegacyApp({
     if (!file) return;
     try {
       // Detect the version before applying its parser's size limit.
-      if (file.size > 200_000) throw new Error("Open a project under 200 KB.");
+      if (file.size > ADAPTIVE_PROJECT_MAX_BYTES)
+        throw new Error("Open an AI Workshop project under 200 KB.");
       const text = await file.text();
       if (JSON.parse(text)?.schemaVersion === 2) {
         onAdaptive(parseAdaptiveProject(text));
@@ -117,10 +123,15 @@ function LegacyApp({
   }
   function save() {
     try {
-      parseProject(JSON.stringify(project));
+      const json = serializeProjectJson(
+        project,
+        LEGACY_PROJECT_MAX_BYTES,
+        "AI Workshop version 1 project",
+      );
+      parseProject(json);
       download(
         `${project.name}.workshop.json`,
-        JSON.stringify(project, null, 2),
+        json,
       );
       setMessage(
         "Project download started. Keep this file to edit your bot later.",
