@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createPreset } from "../packages/compiler/v2/presets";
+import { CIVILIZATIONS, MAP_STYLES } from "../packages/compiler/v2/model";
 import { buildAdaptiveIR } from "../packages/compiler/v2/ir";
 const fixture = JSON.parse(
   fs.readFileSync(
@@ -58,14 +59,20 @@ function verify(form: Form, side: "condition" | "action", rule: string) {
   }
 }
 test("all emitted preset calls use documented names, arities, categories and timer bounds", () => {
-  for (const civilization of ["britons", "portuguese"] as const) {
-    const ir = buildAdaptiveIR(createPreset(civilization));
+  const verified = new Set<string>();
+  for (const civilization of CIVILIZATIONS) for (const map of MAP_STYLES) {
+    const ir = buildAdaptiveIR(createPreset(civilization, map));
     assert.ok(ir.rules.length > 0);
     for (const rule of ir.rules) {
-      for (const condition of rule.conditions)
-        verify(parse(condition), "condition", `${civilization}/${rule.id}`);
-      for (const action of rule.actions)
-        verify(parse(action), "action", `${civilization}/${rule.id}`);
+      for (const side of ["condition", "action"] as const) {
+        for (const call of side === "condition" ? rule.conditions : rule.actions) {
+          const key = side + call;
+          if (!verified.has(key)) {
+            verify(parse(call), side, `${civilization}/${map}/${rule.id}`);
+            verified.add(key);
+          }
+        }
+      }
     }
   }
 });
@@ -87,4 +94,19 @@ test("independent Windows probes use documented command signatures", async () =>
         verify(action, "action", name);
     }
   }
+});
+
+test("native rule limits count nested operators and attribute errors to the editor", async () => {
+  const { validateNativeRuleLimits } = await import("../packages/compiler/v2/nativeLimits");
+  const rule = {
+    id: "response-arm", source: "responses.0", description: "", enabled: true,
+    conditions: ["(or (true) (true))"],
+    actions: Array<string>(29).fill('(chat-local-to-self "Hi (again)")'),
+  };
+  assert.deepEqual(validateNativeRuleLimits([rule]), []);
+  const tooLarge = { ...rule, actions: [...rule.actions, "(disable-self)"] };
+  const [diagnostic] = validateNativeRuleLimits([tooLarge]);
+  assert.equal(diagnostic.code, "native-rule-size");
+  assert.equal(diagnostic.path, "responses.0");
+  assert.deepEqual(validateNativeRuleLimits([{ ...tooLarge, enabled: false }]), []);
 });

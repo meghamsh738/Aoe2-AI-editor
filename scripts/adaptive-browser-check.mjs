@@ -20,18 +20,13 @@ try {
   await expect(
     page.getByRole("heading", { name: "Build a strategy that adapts" }),
   ).toBeVisible();
-  await expect(page.locator(".status-pill")).toContainText("Experimental");
-  await expect(page.locator(".status-pill")).toContainText(
-    "Native DE: unverified",
-  );
-  await expect(
-    page.getByRole("button", { name: "Use Britons preset" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Use Portuguese preset" }),
-  ).toBeVisible();
+  await expect(page.locator(".status-pill")).toContainText("Test build");
+  await expect(page.getByLabel("Civilization", { exact: true }).locator("option")).toHaveCount(56);
+  await expect(page.getByLabel("Skirmish map").locator("option")).toHaveCount(5);
+  await expect(page.getByRole("button", { name: "Use Britons preset" })).toBeVisible();
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.screenshot({ path: `${evidence}/desktop.png` });
+  await page.getByLabel("Civilization", { exact: true }).selectOption("portuguese");
   await page.getByRole("button", { name: "Use Portuguese preset" }).click();
   await expect(page.getByLabel("Bot name")).toHaveValue(
     "Portuguese Castle Guns",
@@ -44,6 +39,7 @@ try {
   await expect(page.getByLabel("Bot name")).toHaveValue(
     "Portuguese Castle Guns",
   );
+  await page.getByLabel("Civilization", { exact: true }).selectOption("britons");
   await page.getByRole("button", { name: "Use Britons preset" }).click();
   await page.getByRole("button", { name: "Build order", exact: true }).click();
   await page.getByLabel("Villager target", { exact: true }).fill("24");
@@ -220,6 +216,32 @@ try {
   }
   await page.getByRole("button", { name: "Overview", exact: true }).click();
   await page.screenshot({ path: `${evidence}/mobile.png`, fullPage: true });
+  // The actual mobile picker, local recovery and ZIP all retain the selected civ/map.
+  await page.getByLabel("Civilization", { exact: true }).selectOption("huns");
+  await page.getByLabel("Skirmish map").selectOption("arena-1v1");
+  await page.getByRole("button", { name: "Use Huns preset" }).click();
+  await page.reload();
+  await expect(page.getByLabel("Civilization", { exact: true })).toHaveValue("huns");
+  await expect(page.getByLabel("Skirmish map")).toHaveValue("arena-1v1");
+  await page.getByRole("button", {name: "Build order", exact:true}).click();
+  await page.getByRole("button", {name: "Add build step"}).click();
+  assert.ok(!(await page.getByLabel("Building", {exact:true}).last().locator("option").allTextContents()).includes("House"));
+  await page.getByRole("button", {name: "Undo", exact:true}).click();
+  await page.getByRole("button", { name: "Testing", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Game tests · Huns on Arena" })).toBeVisible();
+  const reviewedStatuses = page.getByRole("heading", { name: "Reviewed results" }).locator("+ dl dd");
+  await expect(reviewedStatuses).toHaveText(["Untested", "Untested"]);
+  await page.getByRole("button", { name: "Export", exact: true }).click();
+  const arenaWait = page.waitForEvent("download");
+  await page.getByRole("button", {name: "Download bot ZIP"}).click();
+  const arenaZip = unzipSync(await fs.readFile(await (await arenaWait).path()));
+  const arenaJson = Object.keys(arenaZip).find(name => name.endsWith(".workshop.json"));
+  const arenaProject = JSON.parse(strFromU8(arenaZip[arenaJson]));
+  assert.equal(arenaProject.civilization, "huns");
+  assert.equal(arenaProject.scenario.mapStyle, "arena-1v1");
+  assert.ok(arenaZip[arenaProject.name + ".per"].length > 0);
+  assert.match(strFromU8(arenaZip["native-test-kit/MATCHES.csv"]), /Huns,Arena,Windows/);
+  assert.doesNotMatch(strFromU8(arenaZip["native-test-kit/MATCHES.csv"]), /Britons|Arabia/);
   await page.evaluate(() =>
     localStorage.setItem("ai-workshop.project.v2", "{damaged adaptive draft"),
   );

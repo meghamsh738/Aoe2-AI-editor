@@ -3,8 +3,9 @@ import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import { PageHeading, Panel, NumberField } from "../components";
 import {
   AGE_ORDER,
-  BUILDINGS,
-  RESEARCH,
+  CIVILIZATIONS,
+  type Civilization,
+  type MapStyle,
   UNITS,
   RESOURCES,
   PLACEMENT_ANCHORS,
@@ -21,6 +22,16 @@ import {
   type ResponseRule,
   type MicroModule,
 } from "../../packages/compiler/v2/model";
+import {
+  CIVILIZATION_CATALOG,
+  UNIT_PRODUCTION_BUILDINGS,
+} from "../../packages/compiler/v2/catalog";
+import {
+  MAP_PROFILES,
+  MAP_STYLES,
+} from "../../packages/compiler/v2/mapProfiles";
+import { getStrategyProfile } from "../../packages/compiler/v2/strategyProfiles";
+
 export type AdaptiveSection =
   | "Overview"
   | "Build order"
@@ -169,6 +180,70 @@ const zero = { food: 0, wood: 0, gold: 0, stone: 0 };
 function unique(prefix: string) {
   return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
 }
+function PresetPicker({
+  project,
+  onPreset,
+}: {
+  project: AdaptiveProject;
+  onPreset: (civ: Civilization, map: MapStyle) => void;
+}) {
+  const [civilization, setCivilization] = useState(project.civilization);
+  const [map, setMap] = useState(project.scenario.mapStyle);
+  const strategy = getStrategyProfile(civilization, map);
+  const profile = MAP_PROFILES[map];
+  const civName = CIVILIZATION_CATALOG[civilization].label;
+  return (
+    <Panel title="Choose a strategy">
+      <div className="two-fields">
+        <label className="select-label">
+          Civilization
+          <select
+            aria-label="Civilization"
+            value={civilization}
+            onChange={(e) => setCivilization(e.target.value as Civilization)}
+          >
+            {CIVILIZATIONS.map((id) => (
+              <option key={id} value={id}>
+                {CIVILIZATION_CATALOG[id].label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="select-label">
+          Skirmish map
+          <select
+            aria-label="Skirmish map"
+            value={map}
+            onChange={(e) => setMap(e.target.value as MapStyle)}
+          >
+            {MAP_STYLES.map((id) => (
+              <option key={id} value={id}>
+                {MAP_PROFILES[id].label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <h3 className="spaced-heading">{strategy.title}</h3>
+      <p>{strategy.description}</p>
+      <p>
+        <strong>{profile.label}</strong> · {profile.description}
+      </p>
+      <p className="help">
+        {profile.coverageNote} {profile.townCenterStart !== "present" && profile.uncertainty}
+      </p>
+      <div className="inline-actions">
+        <button className="primary" onClick={() => onPreset(civilization, map)}>
+          Use {civName} preset
+        </button>
+      </div>
+      <p className="help">
+        This opens an editable copy. Undo brings back your previous strategy.
+      </p>
+    </Panel>
+  );
+}
+
 export function AdaptiveEditor({
   section,
   project,
@@ -181,9 +256,13 @@ export function AdaptiveEditor({
   section: AdaptiveSection;
   project: AdaptiveProject;
   edit: (p: AdaptiveProject) => void;
-  onPreset: (civ: "britons" | "portuguese") => void;
+  onPreset: (civ: Civilization, map: MapStyle) => void;
   onLegacy: () => void;
 }) {
+  const catalog = CIVILIZATION_CATALOG[project.civilization];
+  const defaultBuilding = catalog.buildings.includes("house")
+    ? "house"
+    : "town-center";
   const [phase, setPhase] = useState<AgeKey>("dark");
   const [advanced, setAdvanced] = useState(false);
   useEffect(() => {
@@ -250,6 +329,9 @@ export function AdaptiveEditor({
       ))}
     </div>
   );
+  const milestoneStep = project.steps.find(step =>
+    step.enabled && step.phase === phase && step.kind === "milestone" &&
+    step.milestone === project.phases[phase].milestone);
   if (section === "Overview")
     return (
       <>
@@ -257,32 +339,18 @@ export function AdaptiveEditor({
           title="Build a strategy that adapts"
           subtitle="Choose an opening. Shape how it develops, responds, and recovers."
         />
-        <div className="preset-grid">
-          <Panel
-            title="Britons · Ranged development"
-            description="Develop an archer army, expand in Castle Age, and support your Imperial force."
-          >
-            <button className="primary" onClick={() => onPreset("britons")}>
-              Use Britons preset
-            </button>
-          </Panel>
-          <Panel
-            title="Portuguese · Fast Castle"
-            description="A Phosphoru-inspired Organ Gun opening with recovery and defensive placement."
-          >
-            <button className="primary" onClick={() => onPreset("portuguese")}>
-              Use Portuguese preset
-            </button>
-          </Panel>
-        </div>
+        <PresetPicker
+          key={`${project.civilization}/${project.scenario.mapStyle}`}
+          project={project}
+          onPreset={onPreset}
+        />
         <Panel
-          title={`Current strategy · ${readable(project.civilization)}`}
-          description="Arabia-style 1v1 · Standard resources · Dark Age start · 200 population"
+          title={`Current strategy · ${catalog.label}`}
+          description={`${MAP_PROFILES[project.scenario.mapStyle].label} 1v1 · Standard resources · Dark Age start · 200 population`}
         >
           {phaseTabs}
           <p className="help">
-            {project.phases[phase].milestone ||
-              "Progress is based on completed outcomes."}{" "}
+            {milestoneStep?.label ?? "Progress is based on completed outcomes."}{" "}
             Post-Imperial is a development phase within Imperial Age.
           </p>
           <div className="summary-stats">
@@ -306,10 +374,6 @@ export function AdaptiveEditor({
             Emergency responses use the limits you set. The bot can repair its
             economy and defend, then use approved alternatives when needed.
             Enemy reactions depend on scouting and remembered sightings.
-          </p>
-          <p className="help">
-            Opening a preset replaces this workspace draft; Undo restores it.
-            Save project keeps a portable copy.
           </p>
         </Panel>
         <Panel title="Existing projects">
@@ -339,7 +403,10 @@ export function AdaptiveEditor({
               options={[
                 "none",
                 ...project.steps
-                  .filter((s) => s.kind === "milestone")
+                  .filter(
+                    (s) =>
+                      s.kind === "milestone" && s.enabled && s.phase === phase,
+                  )
                   .map((s) => (s.kind === "milestone" ? s.milestone : "")),
               ]}
               onChange={(value) =>
@@ -452,11 +519,29 @@ export function AdaptiveEditor({
                       };
                       p.steps[index] =
                         kind === "build"
-                          ? { ...base, kind, building: "house", count: 1 }
+                          ? {
+                              ...base,
+                              kind,
+                              building: defaultBuilding,
+                              count: 1,
+                            }
                           : kind === "train"
-                            ? { ...base, kind, unit: "archer", count: 10 }
+                            ? {
+                                ...base,
+                                kind,
+                                unit: catalog.units.includes("archer")
+                                  ? "archer"
+                                  : "villager",
+                                count: 10,
+                              }
                             : kind === "research"
-                              ? { ...base, kind, research: "loom" }
+                              ? {
+                                  ...base,
+                                  kind,
+                                  research: catalog.research.includes("loom")
+                                    ? "loom"
+                                    : "feudal-age",
+                                }
                               : kind === "allocate"
                                 ? {
                                     ...base,
@@ -477,7 +562,7 @@ export function AdaptiveEditor({
                   <Select
                     label="Building"
                     value={step.building}
-                    options={BUILDINGS}
+                    options={catalog.buildings}
                     onChange={(building) =>
                       stepEdit(index, { building, placementId: undefined })
                     }
@@ -489,6 +574,19 @@ export function AdaptiveEditor({
                     max={200}
                     onChange={(count) => stepEdit(index, { count })}
                   />
+                  {advanced && (
+                    <NumberField
+                      label="Builders requested (0 uses game default)"
+                      value={step.builderCount ?? 0}
+                      min={0}
+                      max={10}
+                      onChange={(builderCount) =>
+                        stepEdit(index, {
+                          builderCount: builderCount || undefined,
+                        })
+                      }
+                    />
+                  )}
                   <label className="select-label">
                     Placement policy
                     <select
@@ -521,7 +619,7 @@ export function AdaptiveEditor({
                   <Select
                     label="Only train while building is missing"
                     value={step.whileBuildingMissing ?? "no-condition"}
-                    options={["no-condition", ...BUILDINGS]}
+                    options={["no-condition", ...catalog.buildings]}
                     onChange={(value) =>
                       stepEdit(index, {
                         whileBuildingMissing:
@@ -532,7 +630,12 @@ export function AdaptiveEditor({
                   <Select
                     label="Production building"
                     value={step.productionBuilding ?? "automatic"}
-                    options={["automatic", ...BUILDINGS]}
+                    options={[
+                      "automatic",
+                      ...(UNIT_PRODUCTION_BUILDINGS[step.unit] ?? []).filter(
+                        (id) => catalog.buildings.includes(id),
+                      ),
+                    ]}
                     onChange={(value) =>
                       stepEdit(index, {
                         productionBuilding:
@@ -543,8 +646,10 @@ export function AdaptiveEditor({
                   <Select
                     label="Unit"
                     value={step.unit}
-                    options={UNITS}
-                    onChange={(unit) => stepEdit(index, { unit })}
+                    options={catalog.units}
+                    onChange={(unit) =>
+                      stepEdit(index, { unit, productionBuilding: undefined })
+                    }
                   />
                   <NumberField
                     label="Completed target"
@@ -559,7 +664,7 @@ export function AdaptiveEditor({
                 <Select
                   label="Technology"
                   value={step.research}
-                  options={RESEARCH}
+                  options={catalog.research}
                   onChange={(research) => stepEdit(index, { research })}
                 />
               )}
@@ -627,7 +732,7 @@ export function AdaptiveEditor({
                 priority: 20,
                 enabled: true,
                 kind: "build",
-                building: "house",
+                building: defaultBuilding,
                 count: 1,
               });
             })
@@ -1068,7 +1173,7 @@ export function AdaptiveEditor({
               <Select
                 label="Building"
                 value={policy.building}
-                options={BUILDINGS}
+                options={catalog.buildings}
                 onChange={(building) =>
                   change((p) => {
                     p.placements[index].building = building;
@@ -1126,7 +1231,7 @@ export function AdaptiveEditor({
                 <Select
                   label="Anchor building"
                   value={policy.anchorBuilding ?? "automatic"}
-                  options={["automatic", ...BUILDINGS]}
+                  options={["automatic", ...catalog.buildings]}
                   onChange={(value) =>
                     change((p) => {
                       p.placements[index].anchorBuilding =
@@ -1264,7 +1369,7 @@ export function AdaptiveEditor({
               p.placements.push({
                 id: unique("placement"),
                 label: "New placement policy",
-                building: "house",
+                building: defaultBuilding,
                 anchor: "home-town-center",
                 direction: "behind",
                 distance: 10,
@@ -1432,8 +1537,8 @@ export function AdaptiveEditor({
             />
             <p className="help">
               Uses supported native control. Actual combat behaviour needs the
-              Windows test kit. Advanced dodging and monk tricks are outside
-              this release.
+              game test kit. Advanced dodging and monk tricks are outside this
+              release.
             </p>
           </section>
         );
@@ -1450,6 +1555,10 @@ function ActionEditor({
   project: AdaptiveProject;
   change: (action: ResponseAction) => void;
 }) {
+  const catalog = CIVILIZATION_CATALOG[project.civilization];
+  const defaultBuilding = catalog.buildings.includes("house")
+    ? "house"
+    : "town-center";
   return (
     <div className="action-fields">
       <Select
@@ -1468,9 +1577,16 @@ function ActionEditor({
           const priority = action.priority;
           change(
             kind === "build"
-              ? { kind, priority, building: "house", count: 1 }
+              ? { kind, priority, building: defaultBuilding, count: 1 }
               : kind === "train"
-                ? { kind, priority, unit: "spearman-line", count: 3 }
+                ? {
+                    kind,
+                    priority,
+                    unit: catalog.units.includes("spearman-line")
+                      ? "spearman-line"
+                      : "villager",
+                    count: 3,
+                  }
                 : kind === "allocate"
                   ? {
                       kind,
@@ -1480,7 +1596,7 @@ function ActionEditor({
                   : kind === "pivot"
                     ? { kind, priority, stepIds: [project.steps[0].id] }
                     : kind === "reset-placement"
-                      ? { kind, priority, building: "house" }
+                      ? { kind, priority, building: defaultBuilding }
                       : { kind, priority },
           );
         }}
@@ -1489,7 +1605,7 @@ function ActionEditor({
         <Select
           label="Action building"
           value={action.building}
-          options={BUILDINGS}
+          options={catalog.buildings}
           onChange={(building) =>
             change(
               action.kind === "build"
@@ -1521,7 +1637,7 @@ function ActionEditor({
         <Select
           label="Action unit"
           value={action.unit}
-          options={UNITS}
+          options={catalog.units}
           onChange={(unit) => change({ ...action, unit })}
         />
       )}{" "}

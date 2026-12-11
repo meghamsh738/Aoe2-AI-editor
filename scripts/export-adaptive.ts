@@ -3,7 +3,7 @@ import path from "node:path";
 import { strToU8, zipSync } from "fflate";
 import { compileAdaptive, createPreset } from "../packages/compiler/v2";
 import { nativeKitFiles } from "../src/adaptive/nativeKit";
-const folder = path.resolve("examples/adaptive");
+const folder = path.resolve(process.argv[2] ?? "dist/samples");
 await fs.mkdir(folder, { recursive: true });
 for (const civ of ["britons", "portuguese"] as const) {
   const project = createPreset(civ);
@@ -16,7 +16,7 @@ for (const civ of ["britons", "portuguese"] as const) {
   const files = {
     ...compiled.files,
     ...Object.fromEntries(
-      Object.entries(nativeKitFiles()).map(([key, value]) => [
+      Object.entries(nativeKitFiles(civ, project.scenario.mapStyle)).map(([key, value]) => [
         `native-test-kit/${key}`,
         value,
       ]),
@@ -24,7 +24,7 @@ for (const civ of ["britons", "portuguese"] as const) {
   };
   await fs.writeFile(
     path.join(folder, `${project.name}.workshop.json`),
-    JSON.stringify(project, null, 2),
+    compiled.files[`${project.name}.workshop.json`],
   );
   await fs.writeFile(
     path.join(folder, `${project.name}.zip`),
@@ -36,7 +36,7 @@ for (const civ of ["britons", "portuguese"] as const) {
   );
 }
 await fs.writeFile(
-  path.join(folder, "Workshop-Windows-Test-Kit.zip"),
+  path.join(folder, "Workshop-Native-Test-Kit.zip"),
   zipSync(
     Object.fromEntries(
       Object.entries(nativeKitFiles()).map(([key, value]) => [
@@ -47,5 +47,5 @@ await fs.writeFile(
   ),
 );
 console.log(
-  "Exported both experimental presets and Windows kit. Native DE status: UNVERIFIED.",
+  "Exported both pilot samples and the full native test kit. Native DE status: UNVERIFIED.",
 );

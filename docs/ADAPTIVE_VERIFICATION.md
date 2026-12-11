@@ -2,6 +2,8 @@
 
 Native DE status: **UNVERIFIED / NOT RUN**. No game build, replay or Windows runtime result is available in this macOS workspace. Release acceptance remains open until the Windows scenario matrix is completed and reviewed.
 
+The expanded roster and its current compiler, browser and package results are recorded in the [build index](BUILD_INDEX.md). The sections below describe the earlier two-civilization release.
+
 ## Automated and browser evidence
 
 ### 2026-10-30 first manual game package

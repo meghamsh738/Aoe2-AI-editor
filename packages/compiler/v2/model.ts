@@ -1,4 +1,8 @@
 import { z } from "zod";
+import {
+  assertProjectJsonSize,
+  ADAPTIVE_PROJECT_MAX_BYTES,
+} from "../projectJson";
 
 /**
  * The v2 project format is deliberately data-only.  Native identifiers are
@@ -21,6 +25,16 @@ export type NativeAge =
   | "imperial"
   | "post-imperial";
 
+/** Map profiles selected when a bot is exported for a skirmish. */
+export const MAP_STYLES = [
+  "arabia-1v1",
+  "arena-1v1",
+  "arabian-desert-1v1",
+  "nomad-1v1",
+  "mega-random-1v1",
+] as const;
+export type MapStyle = (typeof MAP_STYLES)[number];
+
 export const NATIVE_AGE: Record<AgeKey, NativeAge> = {
   dark: "dark",
   feudal: "feudal",
@@ -29,7 +43,64 @@ export const NATIVE_AGE: Record<AgeKey, NativeAge> = {
   postImperial: "post-imperial",
 };
 
-export const CIVILIZATIONS = ["britons", "portuguese"] as const;
+export const CIVILIZATIONS = [
+  "armenians",
+  "aztecs",
+  "bengalis",
+  "berbers",
+  "bohemians",
+  "britons",
+  "bulgarians",
+  "burmese",
+  "burgundians",
+  "byzantines",
+  "celts",
+  "chinese",
+  "cumans",
+  "danes",
+  "dravidians",
+  "ethiopians",
+  "franks",
+  "georgians",
+  "goths",
+  "gurjaras",
+  "hindustanis",
+  "huns",
+  "incas",
+  "italians",
+  "japanese",
+  "jurchens",
+  "khmer",
+  "khitans",
+  "koreans",
+  "lithuanians",
+  "magyars",
+  "malay",
+  "malians",
+  "mapuche",
+  "mayans",
+  "muisca",
+  "mongols",
+  "persians",
+  "poles",
+  "portuguese",
+  "romans",
+  "saracens",
+  "saxons",
+  "shu",
+  "sicilians",
+  "slavs",
+  "spanish",
+  "teutons",
+  "tatars",
+  "tupi",
+  "turks",
+  "varangians",
+  "vietnamese",
+  "vikings",
+  "wei",
+  "wu",
+] as const;
 export type Civilization = (typeof CIVILIZATIONS)[number];
 
 export const RESOURCES = ["food", "wood", "gold", "stone"] as const;
@@ -54,6 +125,12 @@ export const BUILDINGS = [
   "palisade-wall",
   "stone-wall",
   "watch-tower",
+  "donjon",
+  "krepost",
+  "pasture",
+  "mule-cart",
+  "settlement",
+  "folwark",
 ] as const;
 export type BuildingId = (typeof BUILDINGS)[number];
 
@@ -75,6 +152,68 @@ export const UNITS = [
   "scorpion-line",
   "battering-ram-line",
   "trebuchet",
+  "traction-trebuchet",
+  "camel-line",
+  "eagle-warrior-line",
+  "battle-elephant-line",
+  "steppe-lancer-line",
+  "cavalry-archer-line",
+  "militia-line",
+  "longbowman-line",
+  "throwing-axeman-line",
+  "huskarl-line",
+  "teutonic-knight-line",
+  "samurai-line",
+  "chu-ko-nu-line",
+  "cataphract-line",
+  "war-elephant-line",
+  "mameluke-line",
+  "janissary-line",
+  "berserk-line",
+  "mangudai-line",
+  "woad-raider-line",
+  "conquistador-line",
+  "jaguar-warrior-line",
+  "plumed-archer-line",
+  "tarkan-line",
+  "war-wagon-line",
+  "genoese-crossbowman-line",
+  "ghulam-line",
+  "kamayuk-line",
+  "magyar-huszar-line",
+  "boyar-line",
+  "shotel-warrior-line",
+  "gbeto-line",
+  "camel-archer-line",
+  "ballista-elephant-line",
+  "karambit-warrior-line",
+  "arambai-line",
+  "rattan-archer-line",
+  "konnik-line",
+  "keshik-line",
+  "kipchak-line",
+  "leitis-line",
+  "coustillier-line",
+  "serjeant-line",
+  "obuch-line",
+  "hussite-wagon-line",
+  "urumi-swordsman-line",
+  "ratha-ranged-line",
+  "chakram-thrower-line",
+  "centurion-line",
+  "composite-bowman-line",
+  "monaspa-line",
+  "white-feather-guard-line",
+  "fire-archer-line",
+  "tiger-cavalry-line",
+  "iron-pagoda-line",
+  "liao-dao-line",
+  "guecha-warrior-line",
+  "kona-line",
+  "blackwood-archer-line",
+  "hearth-troop-line",
+  "jarl-line",
+  "jomsviking-line",
 ] as const;
 export type UnitId = (typeof UNITS)[number];
 
@@ -93,9 +232,28 @@ export const RESEARCH = [
   "ri-bracer",
   "ri-crossbow",
   "ri-arbalest",
+  "ri-elite-skirmisher",
+  "ri-halberdier",
+  "ri-cavalier",
+  "ri-paladin",
+  "ri-heavy-cavalry-archer",
+  "ri-light-cavalry",
+  "ri-hussar",
+  "ri-winged-hussar",
+  "ri-elite-steppe-lancer",
+  "ri-elite-battle-elephant",
+  "ri-capped-ram",
+  "ri-siege-ram",
+  "ri-onager",
+  "ri-siege-onager",
+  "ri-heavy-camel",
+  "ri-two-handed-swordsman",
+  "ri-long-swordsman",
+  "ri-man-at-arms",
   "ri-chemistry",
   "ri-pikeman",
   "ri-yeoman",
+  "my-unique-unit-upgrade",
   "my-second-unique-research",
   "my-unique-research",
 ] as const;
@@ -163,6 +321,7 @@ export const buildStepSchema = z
     kind: z.literal("build"),
     building: z.enum(BUILDINGS),
     count: integer(1, 200),
+    builderCount: integer(1, 10).optional(),
     placementId: slug.optional(),
   })
   .strict();
@@ -452,7 +611,7 @@ export type AuthorityLimits = z.infer<typeof authorityLimitsSchema>;
 
 export const scenarioSchema = z
   .object({
-    mapStyle: z.literal("arabia-1v1"),
+    mapStyle: z.enum(MAP_STYLES),
     playerCount: z.literal(2),
     resources: z.literal("standard"),
     startingAge: z.literal("dark"),
@@ -764,10 +923,7 @@ export function validateAdaptiveProject(input: unknown): Diagnostic[] {
 }
 
 export function parseAdaptiveProject(text: string): AdaptiveProject {
-  if (text.length > 200_000)
-    throw new Error(
-      "Project is too large. Open an AI Workshop v2 JSON project under 200 KB.",
-    );
+  assertProjectJsonSize(text, ADAPTIVE_PROJECT_MAX_BYTES, "AI Workshop version 2 project");
   let value: unknown;
   try {
     value = JSON.parse(text);

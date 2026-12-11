@@ -1,5 +1,8 @@
 import {
   AGE_ORDER,
+  BUILDINGS,
+  RESEARCH,
+  UNITS,
   type AdaptiveProject,
   type AgeKey,
   type BuildingId,
@@ -12,6 +15,12 @@ import {
   type StrategyStep,
   type UnitId,
 } from "./model";
+import {
+  BUILDING_METADATA,
+  CIVILIZATION_CATALOG,
+  RESEARCH_METADATA,
+  UNIT_METADATA,
+} from "./catalog";
 import { buildAdaptiveIR, type AdaptiveNativeRule } from "./ir";
 export type UnitCounts = Partial<Record<UnitId, number>>;
 export type BuildingCounts = Partial<Record<BuildingId, number>>;
@@ -33,6 +42,8 @@ export interface AdaptiveSituation {
   queuedVillagers: number;
   resources: ResourceAmounts;
   housingHeadroom: number;
+  /** Use a live native population-headroom observation when supplied. */
+  populationHeadroom?: number;
   completedBuildings: BuildingCounts;
   pendingBuildings: BuildingCounts;
   completedResearch: ResearchId[];
@@ -46,7 +57,7 @@ export interface AdaptiveSituation {
   townUnderAttack: boolean;
   enemyBuildingsInTown: number;
   enemyUnitsInTown: UnitCounts;
-  sightedAt: Partial<Record<UnitId | "buildings", number>>;
+  sightedAt: Partial<Record<UnitId | "buildings", number>> & Record<string, number | undefined>;
   placementBlocked: BuildingId[];
   completedSteps: string[];
   blockedSteps: string[];
@@ -211,59 +222,130 @@ export function normalizeSituation(
     sightedAt: { ...input.sightedAt },
   });
 }
-function isFresh(state: AdaptiveSituation, unit: string): boolean {
-  const time = state.sightedAt[unit as keyof AdaptiveSituation["sightedAt"]];
-  return (
-    time !== undefined &&
-    state.gameSeconds >= time &&
-    state.gameSeconds - time <= 5
+function nativeUnitToken(project: AdaptiveProject, unit: UnitId): string {
+  const civilization = CIVILIZATION_CATALOG[project.civilization];
+  return unit === civilization.uniqueUnit
+    ? civilization.uniqueUnitNativeToken
+    : UNIT_METADATA[unit].nativeToken;
+}
+function unitIdsForToken(
+  project: AdaptiveProject,
+  token: string,
+): UnitId[] {
+  const available = CIVILIZATION_CATALOG[project.civilization].units;
+  if (["all-units-class", "archery-class", "infantry-class", "siege-weapon-class", "villager-class"].includes(token)) {
+    const role = token === "archery-class" ? "ranged"
+      : token === "infantry-class" ? "infantry"
+        : token === "siege-weapon-class" ? "siege"
+          : token === "villager-class" ? "worker" : undefined;
+    return role ? available.filter((unit) => UNIT_METADATA[unit].role === role)
+      : available.filter((unit) => UNIT_METADATA[unit].role !== "worker");
+  }
+  const exact = available.filter((unit) => nativeUnitToken(project, unit) === token);
+  if (exact.length) return exact;
+  if (token === "my-unique-unit-line") return [];
+  return available.filter((unit) => UNIT_METADATA[unit].lineToken === token);
+}
+function enemyUnitIdsForToken(
+  project: AdaptiveProject,
+  token: string,
+): UnitId[] {
+  if (token === "my-unique-unit-line") return [];
+  const exact = UNITS.filter((unit) =>
+    UNIT_METADATA[unit].enemyNativeToken
+      ? UNIT_METADATA[unit].enemyNativeToken === token
+      : UNIT_METADATA[unit].nativeToken !== "my-unique-unit-line" &&
+        UNIT_METADATA[unit].nativeToken === token,
+  );
+  if (exact.length) return exact;
+  return UNITS.filter((unit) => UNIT_METADATA[unit].lineToken === token);
+}
+function unitCount(
+  state: AdaptiveSituation,
+  unit: UnitId,
+  includeQueued: boolean,
+): number {
+  const completed = unit === "villager"
+    ? state.villagers
+    : state.completedUnits[unit] ?? 0;
+  if (!includeQueued) return completed;
+  const queued = unit === "villager"
+    ? state.queuedVillagers
+    : state.queuedUnits[unit] ?? 0;
+  return completed + queued;
+}
+function unitCountByToken(
+  state: AdaptiveSituation,
+  project: AdaptiveProject,
+  token: string,
+  includeQueued: boolean,
+): number | undefined {
+  const ids = unitIdsForToken(project, token);
+  if (!ids.length) return undefined;
+  return ids.reduce(
+    (sum, unit) => sum + unitCount(state, unit, includeQueued),
+    0,
   );
 }
-function completedUnits(state: AdaptiveSituation, unit: string): number {
-  if (unit === "villager") return state.villagers;
-  if (unit === "archer-line")
-    return (
-      (state.completedUnits.archer ?? 0) +
-      (state.completedUnits.crossbowman ?? 0) +
-      (state.completedUnits.arbalest ?? 0)
-    );
-  return state.completedUnits[unit as UnitId] ?? 0;
+function isFresh(state: AdaptiveSituation, unit: string, project: AdaptiveProject): boolean {
+  const candidates = unit === "buildings" ? [] : enemyUnitIdsForToken(project, unit);
+  const timestamps = [
+    state.sightedAt[unit],
+    ...candidates.map((candidate) => state.sightedAt[candidate]),
+  ];
+  return timestamps.some(
+    (time) =>
+      time !== undefined &&
+      state.gameSeconds >= time &&
+      state.gameSeconds - time <= 5,
+  );
+}
+function buildingIdsForToken(token: string): BuildingId[] {
+  return BUILDINGS.filter((building) => BUILDING_METADATA[building].nativeToken === token);
+}
+function researchIdsForToken(token: string): ResearchId[] {
+  return RESEARCH.filter((research) => RESEARCH_METADATA[research].nativeToken === token);
 }
 function count(
   state: AdaptiveSituation,
+  project: AdaptiveProject,
   name: string,
   parameter: string,
 ): number | undefined {
   if (name === "game-time") return state.gameSeconds;
   if (name === "current-age") return ranks[state.age];
   if (name === "housing-headroom") return state.housingHeadroom;
-  if (name === "population-headroom")
-    return Math.max(
-      0,
-      200 -
-        Object.entries(state.completedUnits)
-          .filter(([unit]) => unit !== "villager")
-          .reduce((n, [, value]) => n + (value ?? 0), state.villagers),
-    );
+  if (name === "population-headroom") {
+    if (state.populationHeadroom !== undefined)
+      return Math.max(0, state.populationHeadroom);
+    let used = state.villagers * UNIT_METADATA.villager.populationCost +
+      state.queuedVillagers * UNIT_METADATA.villager.populationCost;
+    for (const [unit, amount] of Object.entries(state.completedUnits)) {
+      if (unit !== "villager")
+        used += (amount ?? 0) * UNIT_METADATA[unit as UnitId].populationCost;
+    }
+    for (const [unit, amount] of Object.entries(state.queuedUnits)) {
+      if (unit !== "villager")
+        used += (amount ?? 0) * UNIT_METADATA[unit as UnitId].populationCost;
+    }
+    return Math.max(0, project.scenario.populationLimit - used);
+  }
   if (
     name.endsWith("-amount") &&
     ["food", "wood", "gold", "stone"].includes(name.slice(0, -7))
   )
     return state.resources[name.slice(0, -7) as Resource];
-  if (name === "unit-type-count") return completedUnits(state, parameter);
+  if (name === "unit-type-count")
+    return unitCountByToken(state, project, parameter, false);
   if (name === "unit-type-count-total")
-    return (
-      completedUnits(state, parameter) +
-      (parameter === "villager"
-        ? state.queuedVillagers
-        : (state.queuedUnits[parameter as UnitId] ?? 0))
-    );
+    return unitCountByToken(state, project, parameter, true);
+  const buildingIds = buildingIdsForToken(parameter);
   if (name === "building-type-count")
-    return state.completedBuildings[parameter as BuildingId] ?? 0;
+    return buildingIds.reduce((sum, building) => sum + (state.completedBuildings[building] ?? 0), 0);
   if (name === "building-type-count-total")
-    return (
-      (state.completedBuildings[parameter as BuildingId] ?? 0) +
-      (state.pendingBuildings[parameter as BuildingId] ?? 0)
+    return buildingIds.reduce(
+      (sum, building) => sum + (state.completedBuildings[building] ?? 0) + (state.pendingBuildings[building] ?? 0),
+      0,
     );
   return undefined;
 }
@@ -378,12 +460,23 @@ export function evaluateAdaptive(
       );
     }
     if (name === "town-under-attack") return state.townUnderAttack;
-    if (name === "can-build" || name === "up-can-build")
-      return state.canBuild[p.at(-1) as BuildingId];
-    if (name === "can-train" || name === "up-can-train")
-      return state.canTrain[p.at(-1) as UnitId];
+    if (name === "can-build" || name === "up-can-build") {
+      const candidates = buildingIdsForToken(p.at(-1) ?? "");
+      const values = candidates.map((id) => state.canBuild[id]);
+      return values.includes(true) ? true
+        : values.length > 0 && values.every((candidate) => candidate === false) ? false
+          : undefined;
+    }
+    if (name === "can-train" || name === "up-can-train") {
+      const candidates = unitIdsForToken(project, p.at(-1) ?? "");
+      const values = candidates.map((id) => state.canTrain[id]);
+      return values.includes(true) ? true
+        : values.length > 0 && values.every((candidate) => candidate === false) ? false
+          : undefined;
+    }
     if (name === "up-research-status") {
-      const research = p[1] as ResearchId;
+      const research = researchIdsForToken(p[1] ?? "")[0];
+      if (!research) return undefined;
       const rank =
         state.completedResearch.includes(research) ||
         (research.endsWith("-age") && ranks[research] <= ranks[state.age])
@@ -403,50 +496,63 @@ export function evaluateAdaptive(
         p[2].replace(/^[cgs]:/, ""),
         operand(p[2], p[3]),
       );
-    if (name === "can-research" || name === "up-can-research")
-      return state.canResearch[p.at(-1) as ResearchId] === true &&
-        !state.completedResearch.includes(p.at(-1) as ResearchId) &&
-        !state.researching.includes(p.at(-1) as ResearchId)
+    if (name === "can-research" || name === "up-can-research") {
+      const research = researchIdsForToken(p.at(-1) ?? "")[0];
+      if (!research) return undefined;
+      return state.canResearch[research] === true &&
+        !state.completedResearch.includes(research) &&
+        !state.researching.includes(research)
         ? true
-        : state.canResearch[p.at(-1) as ResearchId] === false ||
-            state.completedResearch.includes(p.at(-1) as ResearchId) ||
-            state.researching.includes(p.at(-1) as ResearchId)
+        : state.canResearch[research] === false ||
+            state.completedResearch.includes(research) ||
+            state.researching.includes(research)
           ? false
           : undefined;
+    }
     if (name === "research-completed")
       return state.completedResearch.includes(p[0] as ResearchId);
     if (name === "research-available")
       return state.canResearch[p[0] as ResearchId];
-    if (name === "up-pending-placement")
-      return state.placementBlocked.includes(p.at(-1) as BuildingId);
-    if (name === "up-pending-objects")
+    if (name === "up-pending-placement") {
+      const candidates = buildingIdsForToken(p.at(-1) ?? "");
+      return candidates.some((building) => state.placementBlocked.includes(building));
+    }
+    if (name === "up-pending-objects") {
+      const token = p[1] ?? "";
+      const buildingIds = buildingIdsForToken(token);
+      const unitIds = unitIdsForToken(project, token);
+      const pending = buildingIds.reduce(
+        (sum, building) => sum + (state.pendingBuildings[building] ?? 0),
+        0,
+      ) + unitIds.reduce(
+        (sum, unit) => sum + (state.queuedUnits[unit] ?? 0),
+        0,
+      );
       return compare(
-        state.pendingBuildings[p[1] as BuildingId] ??
-          state.queuedUnits[p[1] as UnitId] ??
-          0,
+        pending,
         p[2],
         value(p[3]),
       );
+    }
     if (
       name === "up-enemy-buildings-in-town" ||
       name === "enemy-buildings-in-town"
     )
-      return isFresh(state, "buildings")
+      return isFresh(state, "buildings", project)
         ? compare(state.enemyBuildingsInTown, p.at(-2)!, value(p.at(-1)!))
         : undefined;
     if (name === "up-unit-type-in-town") {
-      const id = p.find((x) => UNITS_RUNTIME.has(x));
-      return id && isFresh(state, id)
-        ? compare(
-            state.enemyUnitsInTown[id as UnitId] ?? 0,
-            p.at(-2)!,
-            value(p.at(-1)!),
-          )
-        : undefined;
+      const id = p.find((item) => enemyUnitIdsForToken(project, item).length > 0);
+      if (!id || !isFresh(state, id, project)) return undefined;
+      const enemyCount = enemyUnitIdsForToken(project, id).reduce(
+        (sum, unit) => sum + (state.enemyUnitsInTown[unit] ?? 0),
+        0,
+      );
+      return compare(enemyCount, p.at(-2)!, value(p.at(-1)!));
     }
     const hasParameter =
       name.startsWith("unit-type-") || name.startsWith("building-type-");
-    const number = count(state, name, hasParameter ? p[0] : "");
+    const number = count(state, project, name, hasParameter ? p[0] : "");
     if (number !== undefined)
       return compare(
         number,
@@ -497,7 +603,7 @@ export function evaluateAdaptive(
       return;
     }
     if (name === "up-get-fact") {
-      const n = count(state, p[0], p[1]);
+      const n = count(state, project, p[0], p[1]);
       setGoal(Number(p[2]), n);
       if (n === undefined) unknown.add(text);
       return;
@@ -659,7 +765,7 @@ export function evaluateAdaptive(
             "Observed affordability or prerequisites block construction.";
         }
       } else if (step.kind === "train") {
-        const done = completedUnits(state, step.unit);
+        const done = unitCount(state, step.unit, false);
         const queued =
           step.unit === "villager"
             ? state.queuedVillagers
@@ -783,17 +889,6 @@ export function evaluateAdaptive(
     firedRules,
   };
 }
-const UNITS_RUNTIME = new Set([
-  "archer",
-  "archer-line",
-  "crossbowman",
-  "arbalest",
-  "spearman-line",
-  "knight-line",
-  "organ-gun",
-  "skirmisher-line",
-  "trebuchet",
-]);
 export const previewAdaptive = evaluateAdaptive;
 export function phaseForAge(age: NativeAge): AgeKey {
   return age === "post-imperial" ? "imperial" : age;
@@ -808,5 +903,5 @@ export function isPhaseReached(age: NativeAge, phase: AgeKey): boolean {
   return phase !== "postImperial" && ranks[age] >= AGE_ORDER.indexOf(phase);
 }
 export function civilizationName(civilization: Civilization): string {
-  return civilization === "britons" ? "Britons" : "Portuguese";
+  return CIVILIZATION_CATALOG[civilization].label;
 }

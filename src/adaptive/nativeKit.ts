@@ -1,3 +1,7 @@
+import { CIVILIZATIONS, MAP_STYLES, type Civilization, type MapStyle } from "../../packages/compiler/v2/model";
+import { MAP_PROFILES } from "../../packages/compiler/v2/mapProfiles";
+import { CIVILIZATION_CATALOG } from "../../packages/compiler/v2/catalog";
+import { ARABIA_SEEDS, PLATFORMS, REQUIRED_CHECKS } from "./acceptance";
 /** Original, deliberately small probes. Passing these is not full-bot certification. */
 const rule = (conditions: string[], actions: string[]) =>
   `(defrule\n${conditions.map((x) => `    ${x}`).join("\n")}\n=>\n${actions.map((x) => `    ${x}`).join("\n")}\n)\n`;
@@ -19,7 +23,7 @@ export const nativeProbeChecks = [
 export const nativeScenarios = [
   [
     "load",
-    "Load both presets",
+    "Load the selected opponent",
     "Dark Age standard start; select the matching civilization.",
     "No native parser errors; economy starts.",
   ],
@@ -64,6 +68,12 @@ export const nativeScenarios = [
     "Blocked placement",
     "Obstruct the preferred region with terrain/buildings.",
     "Try only configured fallback positions; surface a blocked step if exhausted.",
+  ],
+  [
+    "production-loss",
+    "Main production building lost",
+    "After the signature army starts training, destroy its primary production building in a controlled scenario. Leave builders, an accessible site and sufficient resources for recovery.",
+    "Rebuild the approved producer and resume the selected army. Completed research stays complete and recovery respects the creator's limits.",
   ],
   [
     "castle-loss",
@@ -114,7 +124,15 @@ export const nativeScenarios = [
     "All age transitions complete; post-Imperial begins only after its goals.",
   ],
 ] as const;
-export function nativeKitFiles(): Record<string, string> {
+export function scenariosFor(civ: Civilization) {
+  return nativeScenarios.filter(([id]) =>
+    (id !== "castle-loss" || civ === "portuguese") &&
+    (id !== "housing" || CIVILIZATION_CATALOG[civ].buildings.includes("house")));
+}
+
+export function nativeKitFiles(civilization?: Civilization, map?: MapStyle): Record<string, string> {
+  const civs = civilization ? [civilization] : CIVILIZATIONS;
+  const maps = map ? [map] : MAP_STYLES;
   const files: Record<string, string> = {};
   const probes = {
     "Workshop Load Probe": probe(
@@ -220,16 +238,15 @@ export function nativeKitFiles(): Record<string, string> {
   ]);
   files["SCENARIOS.csv"] = csv([
     ["run_id", "preset", "id", "title", "setup", "expected", "status", "record_file", "notes"],
-    ...["Britons", "Portuguese"].flatMap((civ) => nativeScenarios
-      .filter(([id]) => civ === "Portuguese" || id !== "castle-loss")
-      .map(([id, title, setup, expected]) =>
-        [`${civ.toLowerCase()}-${id}`, civ, id, title, setup, expected, "NOT RUN", "", ""])),
+    ...civs.flatMap(civ => scenariosFor(civ).map(([id, title, setup, expected]) =>
+      [`${civ}-${id}`, CIVILIZATION_CATALOG[civ].label, id, title, setup, expected, "NOT RUN", "", ""])),
   ]);
   files["MATCHES.csv"] = csv([
-    ["run_id", "preset", "requested_seed", "actual_seed", "status", "match_outcome", "record_file", "notes"],
-    ...["Britons", "Portuguese"].flatMap((civ) =>
-      [1001, 1002, 1003, 1004, 1005].map((seed) =>
-        [`${civ.toLowerCase()}-seed-${seed}`, civ, seed, "", "NOT RUN", "", "", ""])),
+    ["run_id", "civilization", "map", "platform", "requested_seed", "actual_seed", "status", "match_outcome", "record_file", "notes"],
+    ...civs.flatMap(civ => maps.flatMap(style => PLATFORMS.flatMap(platform =>
+      (style === "arabia-1v1" ? ARABIA_SEEDS : [1001]).map(seed =>
+        [`${civ}-${style}-${platform}-${seed}`, CIVILIZATION_CATALOG[civ].label,
+         MAP_PROFILES[style].label, platform, seed, "", "NOT RUN", "", "", ""])))),
   ]);
   files["run-record.json"] = JSON.stringify(
     {
@@ -240,7 +257,7 @@ export function nativeKitFiles(): Record<string, string> {
       osVersion: "",
       gameBuild: "",
       workshopCommit: "",
-      preset: "",
+      preset: civilization ? CIVILIZATION_CATALOG[civilization].label : "",
       projectVersion: "",
       projectFile: "",
       projectSha256: "",
@@ -248,8 +265,16 @@ export function nativeKitFiles(): Record<string, string> {
       scriptSha256: "",
       verifiedAiFolder: "",
       scenarioFile: "",
+      contentAvailable: "",
+      civilization: civilization ? CIVILIZATION_CATALOG[civilization].label : "",
+      phaseReached: "",
+      signatureArmyObserved: "",
+      postImperialGoalObserved: "",
+      recoveryObserved: "",
+      restrictionsRespected: "",
+      checks: Object.fromEntries(REQUIRED_CHECKS.map(check => [check, "NOT RUN"])),
       interventionGameTime: "",
-      map: "Arabia",
+      map: map ? MAP_PROFILES[map].label : "",
       requestedSeed: "",
       actualSeed: "",
       resources: "standard",
@@ -285,9 +310,9 @@ START SMALL
 
 CAPABILITIES AND PRESETS
 5. Run each remaining probe separately using PROBES.csv. These are tiny command tests, not complete opponents. The probe AI controls player 1; player 2 is the enemy. Set up the scenario through the game's own tools. Placement is a preference: the native engine may expand its search. Record what happened. Stop dependent tests after a failure or unsupported setup, and retain the error/save evidence.
-6. Load each full preset with its matching civilization: Britons, then Portuguese. Use Arabia, standard resources, Dark Age start, 200 population, normal speed, conquest, normal visibility, no cheats and Extreme AI difficulty. First check initialization with no script errors (the load rows in SCENARIOS.csv), then protected progression through Imperial and post-Imperial (late-game rows). Only continue to disruption/match testing once these checks pass.
-7. Run the other SCENARIOS.csv rows in controlled scenarios. Save before each disruption, record its game time and what changed, then observe recovery. Each preset has its own rows; castle-loss applies to Portuguese. Preserve completed research, creator limits and exclusive unit ownership. The ranged scenario includes retreat and regrouping. Repeat separate interventions in separate records; do not combine builder death and foundation loss into one ambiguous result.
-8. Run the five requested Arabia seeds per preset in MATCHES.csv against the standard DE AI. Record the actual seed and all settings, including opponent civilization, difficulty and starting resources. If the requested seed cannot be set, record that limitation. A win/loss is separate from a functional pass/fail. Reuse the actual seeds and settings for comparisons.
+6. Load each full preset using its named civilization and map. For this kit, select ${civilization ? CIVILIZATION_CATALOG[civilization].label : "a civilization in MATCHES.csv"} on ${map ? MAP_PROFILES[map].label : "the map listed for that run"}. Use standard resources, Dark Age start, 200 population, normal speed, conquest, normal visibility, no cheats and Extreme AI difficulty. First check initialization with no script errors (the load rows in SCENARIOS.csv), then protected progression through Imperial and post-Imperial (late-game rows). Only continue to disruption/match testing once these checks pass.
+7. Run the other SCENARIOS.csv rows in controlled scenarios. Save before each disruption, record its game time and what changed, then observe recovery. Each preset has its own rows; production-loss applies to every civilization and castle-loss also checks the Portuguese fallback. Record ownership gaps as BLOCKED, including missing DLC. On Nomad check initial Town Center placement. For MegaRandom record the actual starting setup and whether land access is possible. Preserve completed research, creator limits and exclusive unit ownership. The ranged scenario includes retreat and regrouping. Repeat separate interventions in separate records; do not combine builder death and foundation loss into one ambiguous result.
+8. Use MATCHES.csv for five Arabia seeds and a complete match on every additional map, separately on each platform. Test against the standard DE AI. Use the bot export for the map listed in the row. Record the actual seed and all settings, including opponent civilization, difficulty and starting resources. If the requested seed cannot be set, record that limitation. A win/loss is separate from a functional pass/fail. Reuse the actual seeds and settings for comparisons.
 
 RECORD AND RETURN
 For each baseline, probe, scenario or match, copy run-record.json to a uniquely named file such as britons-raid-mac-01.json. Put that filename in the CSV record_file column. Fill runId/testType, platform/OS/build, project/export version and exact files (or hashes), settings, intervention, expected/actual behavior, errors and replay/save paths. Correct template settings to what you actually used; leave irrelevant fields blank. Keep Mac and Windows runs in separate result folders; Mac success does not verify Windows.

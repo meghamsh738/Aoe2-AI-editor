@@ -17,6 +17,10 @@ import {
 import { strToU8, zipSync } from "fflate";
 import { parseProject, type Project } from "../../packages/compiler";
 import {
+  ADAPTIVE_PROJECT_MAX_BYTES,
+  serializeProjectJson,
+} from "../../packages/compiler/projectJson";
+import {
   compileAdaptive,
   createPreset,
   parseAdaptiveProject,
@@ -26,6 +30,8 @@ import { AdaptiveEditor, type AdaptiveSection } from "./AdaptiveEditor";
 import { AdaptiveTesting } from "./AdaptiveTesting";
 import type { AdaptiveStore } from "./useAdaptiveProject";
 import { nativeKitFiles } from "./nativeKit";
+import { MAP_PROFILES } from "../../packages/compiler/v2/mapProfiles";
+import { CIVILIZATION_CATALOG } from "../../packages/compiler/v2/catalog";
 const navigation = [
   { name: "Overview", Icon: BookOpen },
   { name: "Build order", Icon: Route },
@@ -72,7 +78,7 @@ export function AdaptiveApp({
   async function open(file?: File) {
     if (!file) return;
     try {
-      if (file.size > 200_000)
+      if (file.size > ADAPTIVE_PROJECT_MAX_BYTES)
         throw new Error("Open an AI Workshop project under 200 KB.");
       const text = await file.text();
       const version = JSON.parse(text)?.schemaVersion;
@@ -95,10 +101,15 @@ export function AdaptiveApp({
   }
   function save() {
     try {
-      parseAdaptiveProject(JSON.stringify(project));
+      const json = serializeProjectJson(
+        project,
+        ADAPTIVE_PROJECT_MAX_BYTES,
+        "AI Workshop version 2 project",
+      );
+      parseAdaptiveProject(json);
       download(
         `${project.name}.workshop.json`,
-        JSON.stringify(project, null, 2),
+        json,
       );
       setMessage("Project download started.");
     } catch (error) {
@@ -114,14 +125,14 @@ export function AdaptiveApp({
     downloadZip(`${project.name}.zip`, {
       ...compiled.files,
       ...Object.fromEntries(
-        Object.entries(nativeKitFiles()).map(([key, value]) => [
+        Object.entries(nativeKitFiles(project.civilization, project.scenario.mapStyle)).map(([key, value]) => [
           `native-test-kit/${key}`,
           value,
         ]),
       ),
     });
     setMessage(
-      "Bot ZIP and Windows test kit downloaded. Native game behaviour is unverified.",
+      "Bot ZIP downloaded with your project and the Mac and Windows test kit.",
     );
   }
   function jump(path: string) {
@@ -185,7 +196,7 @@ export function AdaptiveApp({
             />
           </label>
           <span className="status-pill">
-            Experimental · Native DE: unverified
+            Test build · see Testing for game results
           </span>
           <div className="toolbar-actions">
             <button onClick={undo} disabled={!canUndo}>
@@ -267,14 +278,14 @@ export function AdaptiveApp({
               <>
                 <PageHeading
                   title="Take your strategy into DE"
-                  subtitle="Native scripts, editable project, and a repeatable Windows test kit."
+                  subtitle="Native scripts, editable project, and a repeatable Mac and Windows test kit."
                 />
                 <Panel
-                  title="Experimental native export"
-                  description="No game build has been certified. Compiler checks do not establish gameplay compatibility."
+                  title="Native AI export"
+                  description="See Testing for the in-game results for this script, map and platform."
                 >
                   <p>
-                    Choose the matching civilization on Arabia, with standard
+                    Select {CIVILIZATION_CATALOG[project.civilization].label} on {MAP_PROFILES[project.scenario.mapStyle].label}, with standard
                     resources, Dark Age start and 200 population.
                   </p>
                   <ol>
@@ -293,12 +304,12 @@ export function AdaptiveApp({
                     <button
                       onClick={() =>
                         downloadZip(
-                          "Workshop-Windows-Test-Kit.zip",
-                          nativeKitFiles(),
+                          "Workshop-Native-Test-Kit.zip",
+                          nativeKitFiles(project.civilization, project.scenario.mapStyle),
                         )
                       }
                     >
-                      Download Windows test kit
+                      Download Mac and Windows test kit
                     </button>
                   </div>
                 </Panel>
@@ -347,15 +358,15 @@ export function AdaptiveApp({
                 </Panel>
               </>
             ) : section === "Testing" ? (
-              <AdaptiveTesting project={project} />
+              <AdaptiveTesting project={project} script={compiled.script} />
             ) : (
               <AdaptiveEditor
                 focusPath={source}
                 section={section}
                 project={project}
                 edit={edit}
-                onPreset={(civ) => {
-                  edit(createPreset(civ));
+                onPreset={(civ, map) => {
+                  edit(createPreset(civ, map));
                   setSource("");
                   setMessage(
                     "Opened a new preset. Undo restores your previous project.",

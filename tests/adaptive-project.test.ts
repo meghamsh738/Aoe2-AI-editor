@@ -2,11 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createPreset } from "../packages/compiler/v2/presets";
 import {
+  CIVILIZATIONS,
   parseAdaptiveProject,
   validateAdaptiveProject,
 } from "../packages/compiler/v2/model";
-test("v2 structural parser round-trips both editable presets", () => {
-  for (const civ of ["britons", "portuguese"] as const) {
+test("v2 structural parser round-trips all editable presets", () => {
+  for (const civ of CIVILIZATIONS) {
     const p = createPreset(civ);
     assert.deepEqual(parseAdaptiveProject(JSON.stringify(p)), p);
   }
@@ -51,7 +52,7 @@ test("dangling response pivots and placement references have source diagnostics"
 
 test("v2 generated source links identify the exact emitted rule and archive source", async () => {
   const { compileAdaptive } = await import("../packages/compiler/v2/index");
-  for (const civilization of ["britons", "portuguese"] as const) {
+  for (const civilization of CIVILIZATIONS) {
     const project = createPreset(civilization);
     const result = compileAdaptive(project);
     assert.ok(result.script);

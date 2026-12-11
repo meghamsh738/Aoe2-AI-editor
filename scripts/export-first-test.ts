@@ -3,8 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { compileAdaptive, createPreset, parseAdaptiveProject } from "../packages/compiler/v2";
-import { nativeKitFiles } from "../src/adaptive/nativeKit";
+import { parseAdaptiveProject } from "../packages/compiler/v2";
 
 // A fixed first-test release: names distinguish these files from existing AIs.
 const revision = "2026-10-30";
@@ -14,39 +13,36 @@ const nativeHashes = {
   portuguese: "b9f196fdae1e419a803cf18dadf12f748116c1f7bcd2d773180fe30228779a2d",
 };
 const root = "AI-Workshop-First-Test";
-const folder = path.resolve("examples/first-test");
+const folder = path.resolve(process.argv[2] ?? "examples/first-test");
 const files: Record<string, string> = {};
 const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 
-for (const civ of ["britons", "portuguese"] as const) {
-  const original = createPreset(civ);
-  const baseline = compileAdaptive(original);
-  assert.equal(baseline.diagnostics.filter((d) => d.severity === "error").length, 0);
-  assert.equal(sha256(baseline.script), nativeHashes[civ], "A new compiler requires a new test-package revision");
-  const existing = unzipSync(await fs.readFile(`examples/adaptive/${original.name}.zip`));
-  assert.equal(strFromU8(existing[`${original.name}.per`]), baseline.script, "Current preset archive must match compiler");
-  assert.deepEqual(parseAdaptiveProject(strFromU8(existing[`${original.name}.workshop.json`])), original);
-
-  const project = { ...original, name: `Workshop Test ${civ === "britons" ? "Britons" : "Portuguese"} ${revision}` };
-  const compiled = compileAdaptive(project);
-  assert.equal(compiled.diagnostics.filter((d) => d.severity === "error").length, 0);
-  assert.deepEqual({ ...project, name: original.name }, original, "Packaging must not change preset settings");
-  assert.equal(compiled.script.split("\r\n").slice(1).join("\r\n"), baseline.script.split("\r\n").slice(1).join("\r\n"), "Only the native name comment may change");
-  const json = compiled.files[`${project.name}.workshop.json`];
-  assert.deepEqual(parseAdaptiveProject(json), project);
-  assert.equal(compileAdaptive(parseAdaptiveProject(json)).script, compiled.script);
-  files[`AI/${project.name}.ai`] = compiled.files[`${project.name}.ai`];
-  files[`AI/${project.name}.per`] = compiled.script;
-  files[`Projects/${project.name}.workshop.json`] = json;
-  files[`Diagnostics/${civ}-source-map.json`] = compiled.files["source-map.json"];
+// Rebuild the dated packet from its immutable, hash-checked source archives.
+// New editor releases write their samples elsewhere, keeping old evidence reproducible.
+const sources = [
+  ["britons", "Britons", "Greenwood Adaptive Archers", "3a28c0773c1d919fa6399576959d57d4f6cfc74c77d836d1119fafc9c8b0fa37"],
+  ["portuguese", "Portuguese", "Portuguese Castle Guns", "95e53a6c9f69e386085962a5822d5fa65de1896aa09b4359c386902b46ef3704"],
+] as const;
+for (const [civ, label, name, archiveHash] of sources) {
+  const bytes = await fs.readFile(`examples/adaptive/${name}.zip`);
+  assert.equal(sha256(bytes), archiveHash);
+  const existing = unzipSync(bytes);
+  const project = parseAdaptiveProject(strFromU8(existing[`${name}.workshop.json`]));
+  const script = strFromU8(existing[`${name}.per`]);
+  assert.equal(sha256(script), nativeHashes[civ]);
+  assert.equal(project.civilization, civ);
+  assert.equal(project.name, name);
+  assert.ok(script.startsWith(`; ${name} | AI Workshop adaptive compiler\r\n`));
+  project.name = `Workshop Test ${label} ${revision}`;
+  files[`AI/${project.name}.ai`] = strFromU8(existing[`${name}.ai`]);
+  files[`AI/${project.name}.per`] = script.replace(`; ${name} |`, `; ${project.name} |`);
+  files[`Projects/${project.name}.workshop.json`] = JSON.stringify(project,null,2);
+  files[`Diagnostics/${civ}-source-map.json`] = strFromU8(existing["source-map.json"]);
 }
 
-const kit = nativeKitFiles();
 const kitBytes = await fs.readFile("examples/adaptive/Workshop-Windows-Test-Kit.zip");
-assert.equal(sha256(kitBytes), "09cf136b89309a3033ea77c555376cbe57b58f8b1b128a3034b3b386fddb76d7", "Use the reviewed readiness kit for this package revision");
-const kitArchive = unzipSync(kitBytes);
-assert.deepEqual(Object.keys(kitArchive).sort(), Object.keys(kit).sort());
-for (const [name, text] of Object.entries(kit)) assert.equal(strFromU8(kitArchive[name]), text, `Current test kit: ${name}`);
+assert.equal(sha256(kitBytes), "09cf136b89309a3033ea77c555376cbe57b58f8b1b128a3034b3b386fddb76d7");
+const kit = Object.fromEntries(Object.entries(unzipSync(kitBytes)).map(([key,value]) => [key, strFromU8(value)]));
 files[`AI/Workshop Test Load ${revision}.ai`] = kit["probes/Workshop Load Probe.ai"];
 files[`AI/Workshop Test Load ${revision}.per`] = kit["probes/Workshop Load Probe.per"];
 files["README.md"] = await fs.readFile("docs/FIRST_GAME_TEST.md", "utf8");

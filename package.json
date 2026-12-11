@@ -1,6 +1,6 @@
 {
   "name": "aoe2-ai-workshop",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -14,23 +14,28 @@
     "test:browser": "node scripts/browser-check.mjs",
     "export:adaptive": "tsx scripts/export-adaptive.ts",
     "export:first-test": "tsx scripts/export-first-test.ts",
-    "test:adaptive-browser": "node scripts/adaptive-browser-check.mjs"
+    "test:adaptive-browser": "node scripts/adaptive-browser-check.mjs",
+    "export:roster": "tsx scripts/export-roster.ts",
+    "test:roundtrip-browser": "node scripts/roundtrip-browser-check.mjs",
+    "export:offline": "node scripts/offline-editor.mjs",
+    "test:map-browser": "node scripts/map-preview-browser-check.mjs",
+    "test:offline-browser": "node scripts/offline-browser-check.mjs"
   },
   "dependencies": {
-    "react": "^19.2.0",
-    "react-dom": "^19.2.0",
     "fflate": "^0.8.2",
     "lucide-react": "^0.468.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
     "zod": "^4.0.0"
   },
   "devDependencies": {
-    "typescript": "^5.9.0",
-    "vite": "^7.1.0",
-    "@vitejs/plugin-react": "^5.0.0",
+    "@playwright/test": "^1.55.0",
+    "@types/node": "^24.0.0",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
-    "@types/node": "^24.0.0",
+    "@vitejs/plugin-react": "^5.0.0",
     "tsx": "^4.20.0",
-    "@playwright/test": "^1.55.0"
+    "typescript": "^5.9.0",
+    "vite": "^7.1.0"
   }
 }

@@ -8,12 +8,21 @@ import {
 import { CATALOG_PROVENANCE, CATALOG_STATUS, CATALOG_VERSION } from "./catalog";
 import { buildAdaptiveIR, type AdaptiveNativeRule } from "./ir";
 import { createPreset } from "./presets";
+import { CIVILIZATION_CATALOG } from "./catalog";
+import { MAP_PROFILES } from "./mapProfiles";
+import { getStrategyProfile } from "./strategyProfiles";
+import {
+  ADAPTIVE_PROJECT_MAX_BYTES,
+  serializeProjectJson,
+} from "../projectJson";
 
 export * from "./model";
 export * from "./catalog";
 export * from "./ir";
 export * from "./presets";
 export * from "./runtime";
+export * from "./mapProfiles";
+export * from "./strategyProfiles";
 
 export interface AdaptiveSourceMap {
   rule: string;
@@ -50,9 +59,47 @@ export function compileAdaptive(input: unknown): AdaptiveCompilation {
       rules: ir.rules,
     };
   const project = adaptiveProjectSchema.parse(input);
+  let projectJson: string;
+  try {
+    projectJson = serializeProjectJson(
+      project,
+      ADAPTIVE_PROJECT_MAX_BYTES,
+      "AI Workshop v2 project",
+    );
+  } catch (error) {
+    const message =
+      error instanceof Error ? error.message : "Could not save this project.";
+    return {
+      script: "",
+      per: "",
+      files: {},
+      sourceMap: [],
+      diagnostics: [
+        ...ir.diagnostics,
+        { severity: "error", path: "Project", message, code: "project-size" },
+      ],
+      rules: ir.rules,
+    };
+  }
+  const civilization = CIVILIZATION_CATALOG[project.civilization];
+  const map = MAP_PROFILES[project.scenario.mapStyle];
+  const strategy = getStrategyProfile(
+    project.civilization,
+    project.scenario.mapStyle,
+  );
+  const selectedPostImperialMilestone = project.phases.postImperial.milestone;
+  const selectedPostImperialLabel = selectedPostImperialMilestone
+    ? project.steps.find(
+        (step) =>
+          step.kind === "milestone" &&
+        step.enabled &&
+        step.phase === "postImperial" &&
+          step.milestone === selectedPostImperialMilestone,
+      )?.label ?? selectedPostImperialMilestone
+    : "None selected";
   const lines = [
     `; ${safeComment(project.name)} | AI Workshop adaptive compiler`,
-    `; Civilization: ${project.civilization} | Catalog: ${CATALOG_VERSION}`,
+    `; Civilization: ${civilization.label} | Catalog: ${CATALOG_VERSION}`,
     "; Native AoE II: DE status: UNVERIFIED. Static checks are not a game test.",
     "; Fair mode: native observations and remembered buildings only; no resource or map cheats.",
     "",
@@ -81,9 +128,9 @@ export function compileAdaptive(input: unknown): AdaptiveCompilation {
   const files: Record<string, string> = {
     [`${project.name}.ai`]: "",
     [`${project.name}.per`]: script,
-    [`${project.name}.workshop.json`]: JSON.stringify(project, null, 2),
+    [`${project.name}.workshop.json`]: projectJson,
     "source-map.json": JSON.stringify(sourceMap, null, 2),
-    "README.txt": `AI Workshop adaptive export\n\nNative AoE II: DE status: UNVERIFIED. No game build has been certified.\nCatalog: ${CATALOG_VERSION} (${CATALOG_STATUS})\nCommand reference: ${CATALOG_PROVENANCE.commands}\nPinned game data: ${CATALOG_PROVENANCE.gameData}\n\nUse ${project.name}.ai and ${project.name}.per together. Select ${project.civilization === "britons" ? "Britons" : "Portuguese"} on an Arabia-style 1v1 with standard resources, Dark Age start, and 200 population. The project JSON is the editable source. Record the game build, seed, script errors, replay, and observations with the included Windows test kit.\n`,
+    "README.txt": `AI Workshop adaptive export\n\nPreset inspiration (editable): ${strategy.title}\n${strategy.description}\nSignature: ${strategy.signature}\nSelected post-Imperial phase milestone: ${selectedPostImperialLabel}\n\nNative AoE II: DE status: Mac UNVERIFIED; Windows UNVERIFIED. Static checks do not certify in-game behavior.\nMap profile: ${map.label} (${map.status}).\nMap-specific native test status: Mac UNVERIFIED; Windows UNVERIFIED.\nCatalog: ${CATALOG_VERSION} (${CATALOG_STATUS})\nCommand reference: ${CATALOG_PROVENANCE.commands}\nPinned game data: ${CATALOG_PROVENANCE.gameData}\n\nUse ${project.name}.ai and ${project.name}.per together. Select ${civilization.label} on ${map.label} 1v1 with standard resources, Dark Age start, and 200 population. This is a test build for ${map.label}. The project JSON is the editable source. Record the game build, seed, script errors, replay, and observations with the included test kit.\n`,
   };
   return {
     script,

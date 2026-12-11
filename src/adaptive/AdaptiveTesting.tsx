@@ -1,9 +1,11 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   type AdaptiveProject,
   BUILDINGS,
   UNITS,
   RESOURCES,
+  type Civilization,
+  type MapStyle,
 } from "../../packages/compiler/v2/model";
 import {
   defaultAdaptiveSituation,
@@ -12,15 +14,104 @@ import {
 } from "../../packages/compiler/v2/runtime";
 import { NumberField, PageHeading, Panel } from "../components";
 import { Allocation } from "./AdaptiveEditor";
-import { nativeScenarios, nativeKitFiles } from "./nativeKit";
+import { scenariosFor, nativeKitFiles } from "./nativeKit";
 import { strToU8, zipSync } from "fflate";
 import { download } from "../components";
-export function AdaptiveTesting({ project }: { project: AdaptiveProject }) {
+import { MAP_PROFILES } from "../../packages/compiler/v2/mapProfiles";
+import { CIVILIZATION_CATALOG } from "../../packages/compiler/v2/catalog";
+import {
+  loadLocalNativeEvidence,
+  localNativeResult,
+  MAX_NATIVE_RUN_RECORD_BYTES,
+  mergeLocalNativeEvidence,
+  nativeResult,
+  parseLocalNativeRunRecordFiles,
+  PLATFORMS,
+  saveLocalNativeEvidence,
+  type Platform,
+} from "./acceptance";
+
+function startingSituationFor(mapStyle: MapStyle): AdaptiveSituation {
+  const situation = structuredClone(defaultAdaptiveSituation);
+  const startingTownCenter = MAP_PROFILES[mapStyle].townCenterStart;
+  // Starting scouts vary by civilization. Keep this as an editable observation
+  // instead of assuming every civ begins with scout cavalry.
+  situation.completedUnits["scout-cavalry-line"] = 0;
+
+  if (startingTownCenter !== "present") {
+    situation.completedBuildings["town-center"] = 0;
+  }
+
+  if (startingTownCenter === "variable") {
+    situation.villagers = 0;
+    situation.completedUnits.villager = 0;
+    situation.queuedVillagers = 0;
+    situation.resources = { food: 0, wood: 0, gold: 0, stone: 0 };
+    situation.housingHeadroom = 0;
+  }
+
+  return situation;
+}
+
+function firstAvailableBuilding(civilization: Civilization): (typeof BUILDINGS)[number] {
+  const buildings = CIVILIZATION_CATALOG[civilization].buildings;
+  return buildings.includes("house") ? "house" : buildings[0] ?? "town-center";
+}
+
+function firstAvailableUnit(civilization: Civilization): (typeof UNITS)[number] {
+  const units = CIVILIZATION_CATALOG[civilization].units;
+  return units.includes("archer") ? "archer" : units[0] ?? "villager";
+}
+
+export function AdaptiveTesting({ project, script }: { project: AdaptiveProject; script: string }) {
+  const {civilization, scenario: {mapStyle}} = project;
+  const [signature, setSignature] = useState<{script: string; hash: string}>();
+  const [gameBuild, setGameBuild] = useState("");
+  const [evidencePlatform, setEvidencePlatform] = useState<Platform>("Mac");
+  const [localEvidence, setLocalEvidence] = useState(() => loadLocalNativeEvidence());
+  const localEvidenceRef = useRef(localEvidence);
+  const [importErrors, setImportErrors] = useState<string[]>([]);
+  const [importStatus, setImportStatus] = useState("");
+  const runRecordInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    setSignature(undefined);
+    if (!script || !globalThis.crypto?.subtle) return;
+    let active = true;
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(script)).then(bytes => {
+      const hash = Array.from(new Uint8Array(bytes), x => x.toString(16).padStart(2, "0")).join("");
+      if (active) setSignature({script, hash});
+    }).catch(() => { /* An unknown script stays unverified. */ });
+    return () => { active = false; };
+  }, [script]);
+  const hash = signature?.script === script ? signature.hash : "";
+  useEffect(() => {
+    if (!hash) return;
+    const builds = [...new Set(
+      localEvidence
+        .filter((record) => record.civilization === civilization && record.map === mapStyle && record.scriptSha256 === hash)
+        .map((record) => record.gameBuild),
+    )];
+    setGameBuild((current) =>
+      builds.includes(current) ? current : builds.length === 1 ? builds[0] : "",
+    );
+  }, [hash, civilization, mapStyle, localEvidence]);
   const [snapshot, setSnapshot] = useState<AdaptiveSituation>(() =>
-    structuredClone(defaultAdaptiveSituation),
+    startingSituationFor(mapStyle),
   );
-  const [building, setBuilding] = useState<(typeof BUILDINGS)[number]>("house");
-  const [unit, setUnit] = useState<(typeof UNITS)[number]>("archer");
+  const [building, setBuilding] = useState<(typeof BUILDINGS)[number]>(() =>
+    firstAvailableBuilding(civilization),
+  );
+  const [unit, setUnit] = useState<(typeof UNITS)[number]>(() =>
+    firstAvailableUnit(civilization),
+  );
+  const [enemyUnit, setEnemyUnit] = useState<(typeof UNITS)[number]>("knight-line");
+  const availableBuildings = CIVILIZATION_CATALOG[civilization].buildings;
+  const availableUnits = CIVILIZATION_CATALOG[civilization].units;
+  useEffect(() => {
+    setSnapshot(startingSituationFor(mapStyle));
+    setBuilding(firstAvailableBuilding(civilization));
+    setUnit(firstAvailableUnit(civilization));
+  }, [civilization, mapStyle]);
   const [showAll, setShowAll] = useState(false);
   const result = useMemo(
     () => evaluateAdaptive(project, snapshot),
@@ -31,6 +122,63 @@ export function AdaptiveTesting({ project }: { project: AdaptiveProject }) {
     update(next);
     setSnapshot(next);
   }
+  async function importRunRecords(fileList: FileList | null) {
+    if (!fileList?.length) return;
+    const files = Array.from(fileList);
+    setImportErrors([]);
+    setImportStatus("");
+    if (!gameBuild.trim()) {
+      setImportErrors(["Choose the exact game build before importing records."]);
+      return;
+    }
+    if (!hash) {
+      setImportErrors(["The current script SHA-256 is not available yet. Try again in a moment."]);
+      return;
+    }
+
+    const readable: { name: string; text: string }[] = [];
+    const sizeErrors: string[] = [];
+    for (const file of files) {
+      if (file.size > MAX_NATIVE_RUN_RECORD_BYTES) {
+        sizeErrors.push(`${file.name}: run-record JSON is larger than 1 MB.`);
+        continue;
+      }
+      try {
+        readable.push({ name: file.name, text: await file.text() });
+      } catch {
+        sizeErrors.push(`${file.name}: could not read this file.`);
+      }
+    }
+    const batch = parseLocalNativeRunRecordFiles(readable, {
+      civilization,
+      map: mapStyle,
+      platform: evidencePlatform,
+      gameBuild,
+      scriptSha256: hash,
+    });
+    const errors = [...sizeErrors, ...batch.errors];
+    setImportErrors(errors);
+    if (!batch.records.length) {
+      if (!errors.length) setImportStatus("No run records were selected.");
+      return;
+    }
+
+    const merged = mergeLocalNativeEvidence(localEvidenceRef.current, batch.records);
+    localEvidenceRef.current = merged;
+    setLocalEvidence(merged);
+    try {
+      const saved = saveLocalNativeEvidence(merged);
+      setImportStatus(saved
+        ? `Saved ${batch.records.length} completed record${batch.records.length === 1 ? "" : "s"} in this browser.`
+        : "Records were loaded for this session, but browser storage is unavailable.");
+    } catch {
+      setImportStatus("Records were loaded for this session, but this browser could not save them.");
+    }
+  }
+  const currentProfileEvidence = localEvidence.filter(
+    (record) => record.civilization === civilization && record.map === mapStyle && record.scriptSha256 === hash,
+  );
+  const retainedOtherEvidence = localEvidence.length - currentProfileEvidence.length;
   return (
     <>
       <PageHeading
@@ -39,7 +187,7 @@ export function AdaptiveTesting({ project }: { project: AdaptiveProject }) {
       />
       <Panel
         title="Hypothetical situation"
-        description="Enter only what the bot could observe. Unknown production checks remain unknown until you set them."
+        description={`${MAP_PROFILES[mapStyle].description} ${MAP_PROFILES[mapStyle].coverageNote} These are editable examples. Enter the visible units, villager count and resources for this civilization and seed. Zero unit or resource values are placeholders, not claims about its starting army. For MegaRandom, fill in the observed starting board before reading the preview.`}
       >
         <div className="preview-state">
           <label className="select-label">
@@ -81,6 +229,30 @@ export function AdaptiveTesting({ project }: { project: AdaptiveProject }) {
               })
             }
           />
+          <NumberField
+            label="Starting Town Centers"
+            value={snapshot.completedBuildings["town-center"] ?? 0}
+            min={0}
+            max={4}
+            onChange={(n) =>
+              change((s) => {
+                s.completedBuildings["town-center"] = n;
+              })
+            }
+          />
+          {availableUnits.includes("scout-cavalry-line") && (
+            <NumberField
+              label="Starting scout cavalry"
+              value={snapshot.completedUnits["scout-cavalry-line"] ?? 0}
+              min={0}
+              max={20}
+              onChange={(n) =>
+                change((s) => {
+                  s.completedUnits["scout-cavalry-line"] = n;
+                })
+              }
+            />
+          )}
           <NumberField
             label="Queued villagers"
             value={snapshot.queuedVillagers}
@@ -126,6 +298,13 @@ export function AdaptiveTesting({ project }: { project: AdaptiveProject }) {
             })
           }
         />
+        {MAP_PROFILES[mapStyle].townCenterStart === "variable" && (
+          <p className="help">
+            MegaRandom starts this preview with zero observed starting counts.
+            Enter what you see in the selected seed before interpreting the
+            decisions.
+          </p>
+        )}
         <label className="check-label">
           <input
             type="checkbox"
@@ -147,7 +326,7 @@ export function AdaptiveTesting({ project }: { project: AdaptiveProject }) {
                 value={building}
                 onChange={(e) => setBuilding(e.target.value as typeof building)}
               >
-                {BUILDINGS.map((x) => (
+                {BUILDINGS.filter((x) => availableBuildings.includes(x)).map((x) => (
                   <option key={x}>{x}</option>
                 ))}
               </select>
@@ -198,12 +377,12 @@ export function AdaptiveTesting({ project }: { project: AdaptiveProject }) {
           </div>
           <div className="two-fields">
             <label className="select-label">
-              Unit to inspect
+              Your unit to inspect
               <select
                 value={unit}
                 onChange={(e) => setUnit(e.target.value as typeof unit)}
               >
-                {UNITS.map((x) => (
+                {UNITS.filter((x) => availableUnits.includes(x)).map((x) => (
                   <option key={x}>{x}</option>
                 ))}
               </select>
@@ -230,15 +409,26 @@ export function AdaptiveTesting({ project }: { project: AdaptiveProject }) {
                 })
               }
             />
+            <label className="select-label">
+              Enemy unit sighted in town
+              <select
+                value={enemyUnit}
+                onChange={(e) => setEnemyUnit(e.target.value as typeof enemyUnit)}
+              >
+                {UNITS.map((x) => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+            </label>
             <NumberField
               label="Observed enemy units in town"
-              value={snapshot.enemyUnitsInTown[unit] ?? 0}
+              value={snapshot.enemyUnitsInTown[enemyUnit] ?? 0}
               min={0}
               max={200}
               onChange={(n) =>
                 change((s) => {
-                  s.enemyUnitsInTown[unit] = n;
-                  s.sightedAt[unit] = s.gameSeconds;
+                  s.enemyUnitsInTown[enemyUnit] = n;
+                  s.sightedAt[enemyUnit] = s.gameSeconds;
                 })
               }
             />
@@ -355,7 +545,7 @@ export function AdaptiveTesting({ project }: { project: AdaptiveProject }) {
           </button>
           <button
             onClick={() =>
-              setSnapshot(structuredClone(defaultAdaptiveSituation))
+              setSnapshot(startingSituationFor(mapStyle))
             }
           >
             Reset snapshot
@@ -427,12 +617,101 @@ export function AdaptiveTesting({ project }: { project: AdaptiveProject }) {
         </ul>
       </Panel>
       <Panel
-        title="Native Windows acceptance kit"
-        description="All runs start as NOT RUN. Record actual observations; a browser preview is not a pass."
+        title={`Game tests · ${CIVILIZATION_CATALOG[civilization].label} on ${MAP_PROFILES[mapStyle].label}`}
+        description="Reviewed results and records stored on this browser are shown separately. Local records only count for the exact script, civilization, map, platform and game build."
       >
+        <div className="file-row">
+          <strong>Current script SHA-256</strong>
+          <code>{hash || "Calculating…"}</code>
+        </div>
+        <div className="two-fields">
+          <label className="select-label">
+            Exact DE game build
+            <input
+              aria-label="Exact DE game build"
+              value={gameBuild}
+              maxLength={200}
+              placeholder="For example: Update 188329"
+              onChange={(event) => setGameBuild(event.target.value)}
+            />
+          </label>
+          <label className="select-label">
+            Test platform
+            <select
+              aria-label="Test platform"
+              value={evidencePlatform}
+              onChange={(event) => setEvidencePlatform(event.target.value as Platform)}
+            >
+              {PLATFORMS.map((platform) => <option key={platform}>{platform}</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="inline-actions">
+          <input
+            ref={runRecordInput}
+            aria-label="Run record JSON files"
+            type="file"
+            accept=".json,application/json"
+            multiple
+            hidden
+            onChange={(event) => {
+              void importRunRecords(event.currentTarget.files);
+              event.currentTarget.value = "";
+            }}
+          />
+          <button
+            type="button"
+            disabled={!hash}
+            onClick={() => runRecordInput.current?.click()}
+          >
+            Import completed run record(s)
+          </button>
+        </div>
+        <p className="help">
+          Fill the test kit record with this exact script hash, selected civilization and map, game build, platform, actual seed, check results, and what you expected and observed. PASS needs a replay or save; failures need an error or supporting record. Blank, placeholder and NOT RUN templates are rejected.
+        </p>
+        {importStatus && <p role="status" className="help">{importStatus}</p>}
+        {importErrors.length > 0 && (
+          <div role="alert" className="validation-banner">
+            <strong>Some files were not imported:</strong>
+            <ul>{importErrors.map((error, index) => <li key={`${error}-${index}`}>{error}</li>)}</ul>
+          </div>
+        )}
+        <h3 className="spaced-heading">Reviewed results</h3>
+        <dl className="game-results">
+          {PLATFORMS.map((platform) => (
+            <div key={`reviewed-${platform}`}>
+              <dt>{platform} · reviewed</dt>
+              <dd>{nativeResult(civilization, mapStyle, platform, hash)}</dd>
+            </div>
+          ))}
+        </dl>
+        <h3 className="spaced-heading">Local records · this browser</h3>
+        <dl className="game-results">
+          {PLATFORMS.map((platform) => (
+            <div key={`local-${platform}`}>
+              <dt>{platform} · locally recorded</dt>
+              <dd>{localNativeResult(civilization, mapStyle, platform, gameBuild, hash, localEvidence)}</dd>
+            </div>
+          ))}
+        </dl>
+        <p className="help">Local evidence stays in this browser and is not independently reviewed. {retainedOtherEvidence > 0 && `${retainedOtherEvidence} record${retainedOtherEvidence === 1 ? "" : "s"} for other scripts or profiles remain saved.`}</p>
+        {currentProfileEvidence.length > 0 && (
+          <ul className="trace-list" aria-label="Imported local test records">
+            {currentProfileEvidence.map((record) => (
+              <li key={record.id}>
+                <strong>{record.runId} · {record.result.toUpperCase()} · {record.testType}</strong>
+                <span>{record.platform} · {record.gameBuild}{record.actualSeed === undefined ? "" : ` · actual seed ${record.actualSeed}`}</span>
+                {record.expected && <span>Expected: {record.expected}</span>}
+                {record.actual && <span>Observed: {record.actual}</span>}
+                <span>Evidence: {record.evidenceReference}</span>
+              </li>
+            ))}
+          </ul>
+        )}
         <button
           onClick={() => {
-            const files = nativeKitFiles();
+            const files = nativeKitFiles(civilization, mapStyle);
             const zip = zipSync(
               Object.fromEntries(
                 Object.entries(files).map(([name, text]) => [
@@ -442,17 +721,16 @@ export function AdaptiveTesting({ project }: { project: AdaptiveProject }) {
               ),
             );
             download(
-              "Workshop-Windows-Test-Kit.zip",
+              "Workshop-Native-Test-Kit.zip",
               new Uint8Array(zip).buffer,
               "application/zip",
             );
           }}
         >
-          Download Windows test kit
+          Download game test kit
         </button>
         <p className="help">
-          Both presets × five Arabia seeds, plus independent command probes and
-          the controlled scenarios below. Include the exact DE build, project,
+          Use five seeds for Arabia and one full game on each additional map. Include the exact DE build, project,
           replay and any errors.
         </p>
         <div className="native-scenarios">
@@ -465,7 +743,7 @@ export function AdaptiveTesting({ project }: { project: AdaptiveProject }) {
               </tr>
             </thead>
             <tbody>
-              {nativeScenarios.map(([id, name, , expected]) => (
+              {scenariosFor(civilization).map(([id, name, , expected]) => (
                 <tr key={id}>
                   <td>{name}</td>
                   <td>{expected}</td>

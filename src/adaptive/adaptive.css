@@ -33,23 +33,15 @@
 .adaptive-shell .content-grid {
   grid-template-columns: minmax(0, 1fr) 300px;
 }
-.preset-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-}
-.preset-grid .panel {
-  margin-bottom: 0;
+.game-results {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
+  gap: 2rem;
+  flex-wrap: wrap;
+  margin: 1rem 0;
 }
-.preset-grid .panel button {
-  margin-top: auto;
-}
-.preset-grid {
-  margin-bottom: 20px;
-}
+.adaptive-shell .file-row code { overflow-wrap: anywhere; min-width: 0; }
+.game-results dt { font-weight: 600; }
+.game-results dd { margin: .25rem 0; color: var(--muted); }
 .phase-timeline {
   display: flex;
   gap: 6px;
@@ -389,9 +381,7 @@
   .fallback-row > button {
     width: 43px;
   }
-  .preset-grid {
-    grid-template-columns: 1fr;
-  }
+
   .adaptive-shell .toolbar {
     padding: 20px;
   }
